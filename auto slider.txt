@@ -21,7 +21,7 @@ local function initAutoSlider()
 	local DEFAULTS = {
 		autoEnabled = false,
 		skipDribbling = true,
-		tweenSpeed = 200,
+		tweenSpeed = 167,
 		followOffset = 2,
 		lookSmooth = 25,
 		retryCooldown = 0.3,
