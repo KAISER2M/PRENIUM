@@ -1,4 +1,4 @@
--- AutoGK v3 + UI nho gon (74x74): Snap ON, Dive ON, Lead +0.02
+-- AutoGK Lite: ban toi uu CPU cua AutoGK v3 + UI nho gon (74x74). Cai dat giu nguyen: Snap ON, Dive ON, Lead +0.02
 -- Phim: K bat/tat (hoac bam truc tiep tren UI), L Snap, J Dive.
 
 local Players = game:GetService("Players")
@@ -6,6 +6,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 
@@ -14,7 +15,8 @@ local player = Players.LocalPlayer
 ------------------------------------------------------------------
 local CFG = {
 	START_ENABLED = true,
-	DEBUG = false,               -- in thong so ra console (F9) khi co bong manh trong tam; tat khi da chinh xong
+	DEBUG = false,               -- in thong so ra console; tat khi da chinh xong (bat len se ton them CPU)
+	UI_ANIMATE = true,           -- vien xoay bang Tween (engine tu chay); false = tat han cho nhe nhat
 	TOGGLE_KEY = Enum.KeyCode.K,
 	SNAP_TOGGLE_KEY = Enum.KeyCode.L,
 	DIVE_TOGGLE_KEY = Enum.KeyCode.J,
@@ -40,6 +42,7 @@ local CFG = {
 	GRAVITY_SCALE = 1.0,         -- [CHUA HIEU CHUAN] 1 = bong chiu workspace.Gravity; bong bay thang -> 0
 	PING_LEAD_MULT = 2,          -- [CHUA HIEU CHUAN] lead = GetNetworkPing()*MULT + LEAD_EXTRA
 	LEAD_EXTRA = 0.02,
+	LEAD_RECHECK = 0.25,         -- doc lai ping toi da moi bay nhieu giay (ping doi cham, khong can moi frame)
 	MIN_Y_BELOW_ROOT = 2,        -- khong dich xuong thap hon root - gia tri nay (xap xi mat dat)
 
 	-- Chan bong
@@ -47,7 +50,9 @@ local CFG = {
 	CLOSE_RANGE = 12,            -- [CHUA HIEU CHUAN] bong trong ban kinh nay = che do gan: snap moi toc do, bam sat bong
 	CLOSE_HIT_RADIUS = 0.8,      -- [CHUA HIEU CHUAN] che do gan: do lech toi da so voi quy dao truoc khi dich lai
 	CLOSE_Y_OFFSET = 0.5,        -- [CHUA HIEU CHUAN] che do gan: dat root cach tam bong bao nhieu stud theo Y (ban goc 1.5)
+	BALL_HALF_HEIGHT = 1.0,      -- [CHUA HIEU CHUAN] nua chieu cao bong; KHONG doc tu Hitbox vi main co the phong to Hitbox
 	GROUND_RAY_LENGTH = 300,     -- do mat dat bang raycast tu nguoi xuong
+	GROUND_RECHECK = 0.15,       -- raycast dat toi da moi bay nhieu giay (hoac khi di chuyen > 4 studs)
 	MIN_ROOT_HEIGHT = 3,         -- [CHUA HIEU CHUAN] do cao root khi dung tren mat dat (toi thieu)
 	MAX_ROOT_HEIGHT = 14,        -- [CHUA HIEU CHUAN] tran do cao root so voi mat dat khi khong do duoc xa ngang
 	GOAL_TOP_MARGIN = 1.5,       -- tran = dinh khung thanh (do tu workspace.Goals) + gia tri nay
@@ -226,14 +231,14 @@ local dragMoved = false
 local dragStart = nil
 local startPos = nil
 
-toggleBtn.InputBegan:Connect(function(input)
+table.insert(connections, toggleBtn.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = true
 		dragMoved = false
 		dragStart = input.Position
 		startPos = outerFrame.Position
 	end
-end)
+end))
 
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
 	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
@@ -267,10 +272,16 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
--- Hieu ung xoay vien xam trang
-table.insert(connections, RunService.RenderStepped:Connect(function(dt)
-	borderGradient.Rotation = (borderGradient.Rotation + 140 * dt) % 360
-end))
+-- Hieu ung xoay vien: dung Tween (engine tu chay, khong ton Lua moi frame)
+local borderTween = nil
+if CFG.UI_ANIMATE then
+	borderTween = TweenService:Create(
+		borderGradient,
+		TweenInfo.new(360 / 140, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1),
+		{ Rotation = 360 }
+	)
+	borderTween:Play()
+end
 
 ------------------------------------------------------------------
 -- Knit / remotes
@@ -299,6 +310,7 @@ end)
 local cachedModel = nil
 local cachedPart = nil
 local lastSearch = 0
+local ballHolder = nil
 
 local function resolvePart(model)
 	if not model then
@@ -320,10 +332,15 @@ local function resolvePart(model)
 end
 
 local function getBallTarget()
+	if not ballHolder or not ballHolder.Parent then
+		ballHolder = ReplicatedStorage:FindFirstChild("Football")
+	end
 	local model = nil
-	local holder = ReplicatedStorage:FindFirstChild("Football")
-	if holder and holder:IsA("ObjectValue") and holder.Value and holder.Value:IsDescendantOf(workspace) then
-		model = holder.Value
+	if ballHolder and ballHolder:IsA("ObjectValue") then
+		local value = ballHolder.Value
+		if value and value:IsDescendantOf(workspace) then
+			model = value
+		end
 	end
 	if not model then
 		local now = os.clock()
@@ -338,64 +355,82 @@ local function getBallTarget()
 end
 
 ------------------------------------------------------------------
--- Toan hoc thuan
+-- Toan hoc thuan (so thuc, khong tao Vector3 trong vong lap)
 ------------------------------------------------------------------
-local function predictPosition(pos, vel, t, gravityY)
-	return pos + vel * t + Vector3.new(0, 0.5 * gravityY * t * t, 0)
-end
-
-local function trajectoryPoint(ballPos, ballVel, t, gravityY, minY)
-	local p = predictPosition(ballPos, ballVel, t, gravityY)
-	if p.Y < minY then
-		p = Vector3.new(p.X, minY, p.Z)
+local function trajDist2(t, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+	local py = by + vy * t + halfG * t * t
+	if py < minY then
+		py = minY
 	end
-	return p
+	local dx = bx + vx * t - rx
+	local dy = py - ry
+	local dz = bz + vz * t - rz
+	return dx * dx + dy * dy + dz * dz
 end
 
+-- Diem tren quy dao (t >= tMin) gan rootPos nhat: quet tho roi tinh chinh bang tim kiem tam phan.
+-- Quet tho buoc 1/32s lech toi ~2.3 studs khi bong 150 studs/s, nen bat buoc phai tinh chinh.
 local function closestApproach(rootPos, ballPos, ballVel, tMin, gravityY, minY)
-	local coarsePoint = ballPos
+	local rx, ry, rz = rootPos.X, rootPos.Y, rootPos.Z
+	local bx, by, bz = ballPos.X, ballPos.Y, ballPos.Z
+	local vx, vy, vz = ballVel.X, ballVel.Y, ballVel.Z
+	local halfG = 0.5 * gravityY
+	local stepT = CFG.SAMPLE_STEP
+	local horizon = CFG.HORIZON
+
 	local coarseT = tMin
-	local coarseDist = math.huge
+	local coarseD2 = math.huge
 	local t = tMin
-	while t <= CFG.HORIZON do
-		local p = trajectoryPoint(ballPos, ballVel, t, gravityY, minY)
-		local d = (p - rootPos).Magnitude
-		if d < coarseDist then
-			coarseDist = d
-			coarsePoint = p
+	while t <= horizon do
+		local d2 = trajDist2(t, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+		if d2 < coarseD2 then
+			coarseD2 = d2
 			coarseT = t
 		end
-		t = t + CFG.SAMPLE_STEP
+		t = t + stepT
 	end
 
-	local lo = math.max(tMin, coarseT - CFG.SAMPLE_STEP)
-	local hi = math.min(CFG.HORIZON, coarseT + CFG.SAMPLE_STEP)
-	for _ = 1, 14 do
+	local lo = math.max(tMin, coarseT - stepT)
+	local hi = math.min(horizon, coarseT + stepT)
+	for _ = 1, 10 do
 		local third = (hi - lo) / 3
 		local m1 = lo + third
 		local m2 = hi - third
-		local d1 = (trajectoryPoint(ballPos, ballVel, m1, gravityY, minY) - rootPos).Magnitude
-		local d2 = (trajectoryPoint(ballPos, ballVel, m2, gravityY, minY) - rootPos).Magnitude
+		local d1 = trajDist2(m1, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+		local d2 = trajDist2(m2, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
 		if d1 < d2 then
 			hi = m2
 		else
 			lo = m1
 		end
 	end
-	local refinedT = (lo + hi) / 2
-	local refinedPoint = trajectoryPoint(ballPos, ballVel, refinedT, gravityY, minY)
-	local refinedDist = (refinedPoint - rootPos).Magnitude
-	if refinedDist <= coarseDist then
-		return refinedPoint, refinedT, refinedDist
+
+	local bestT = (lo + hi) / 2
+	local bestD2 = trajDist2(bestT, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+	if bestD2 > coarseD2 then
+		bestT = coarseT
+		bestD2 = coarseD2
 	end
-	return coarsePoint, coarseT, coarseDist
+
+	local py = by + vy * bestT + halfG * bestT * bestT
+	if py < minY then
+		py = minY
+	end
+	return Vector3.new(bx + vx * bestT, py, bz + vz * bestT), bestT, math.sqrt(bestD2)
 end
 
 local function timeToEnterRadius(rootPos, ballPos, ballVel, radius, gravityY)
+	local rx, ry, rz = rootPos.X, rootPos.Y, rootPos.Z
+	local bx, by, bz = ballPos.X, ballPos.Y, ballPos.Z
+	local vx, vy, vz = ballVel.X, ballVel.Y, ballVel.Z
+	local halfG = 0.5 * gravityY
+	local r2 = radius * radius
 	local t = 0
 	while t <= CFG.HORIZON do
-		local p = predictPosition(ballPos, ballVel, t, gravityY)
-		if (p - rootPos).Magnitude <= radius then
+		local dx = bx + vx * t - rx
+		local dy = by + vy * t + halfG * t * t - ry
+		local dz = bz + vz * t - rz
+		if dx * dx + dy * dy + dz * dz <= r2 then
 			return t
 		end
 		t = t + CFG.SAMPLE_STEP
@@ -403,14 +438,18 @@ local function timeToEnterRadius(rootPos, ballPos, ballVel, radius, gravityY)
 	return nil
 end
 
-local function computeLeadTime()
-	local ok, ping = pcall(function()
-		return player:GetNetworkPing()
-	end)
-	if not ok or type(ping) ~= "number" then
-		ping = 0.05
+local cachedPing = 0.05
+local lastPingRead = -math.huge
+
+local function computeLeadTime(now)
+	if now - lastPingRead >= CFG.LEAD_RECHECK then
+		lastPingRead = now
+		local ok, ping = pcall(player.GetNetworkPing, player)
+		if ok and type(ping) == "number" then
+			cachedPing = ping
+		end
 	end
-	local lead = ping * CFG.PING_LEAD_MULT + leadExtra
+	local lead = cachedPing * CFG.PING_LEAD_MULT + leadExtra
 	return math.clamp(lead, 0, math.min(0.4, CFG.HORIZON - CFG.SAMPLE_STEP))
 end
 
@@ -449,34 +488,88 @@ local function getCharacterParts()
 	return character, root, humanoid
 end
 
+-- Cache cac BoolValue trong character.Values (khong FindFirstChild moi frame)
+local valuesCache = {
+	character = nil,
+	folder = nil,
+	hasValues = false,
+	checkedAt = -math.huge,
+	hasBall = nil,
+	goalie = nil,
+	inPenalty = nil,
+}
+
+local function asBool(inst)
+	if inst and inst:IsA("BoolValue") then
+		return inst
+	end
+	return nil
+end
+
+local function getValues(character)
+	local c = valuesCache
+	local now = os.clock()
+	local missing = not c.hasBall or not c.goalie or not c.inPenalty
+	if c.character ~= character
+		or (c.folder and not c.folder.Parent)
+		or (missing and now - c.checkedAt > 0.5) then
+		c.character = character
+		c.checkedAt = now
+		local folder = character:FindFirstChild("Values")
+		c.folder = folder
+		c.hasValues = folder ~= nil
+		if folder then
+			c.hasBall = asBool(folder:FindFirstChild("HasBall"))
+			c.goalie = asBool(folder:FindFirstChild("Goalie"))
+			c.inPenalty = asBool(folder:FindFirstChild("IsInPenalty"))
+		else
+			c.hasBall = nil
+			c.goalie = nil
+			c.inPenalty = nil
+		end
+	end
+	return c
+end
+
 local function isGoalieContextValid(character)
 	if not CFG.AUTO_GK_ENABLED then
 		return false
 	end
-	local values = character:FindFirstChild("Values")
-	if not values then
+	local c = getValues(character)
+	if not c.hasValues then
 		return not CFG.REQUIRE_GOALIE_ROLE and not CFG.REQUIRE_IN_PENALTY
 	end
-	local isGoalie = values:FindFirstChild("Goalie")
-	local inPenalty = values:FindFirstChild("IsInPenalty")
-	local hasBall = values:FindFirstChild("HasBall")
-
-	if hasBall and hasBall:IsA("BoolValue") and hasBall.Value then
+	if c.hasBall and c.hasBall.Value then
 		return false
 	end
-	if CFG.REQUIRE_GOALIE_ROLE and isGoalie and isGoalie:IsA("BoolValue") and not isGoalie.Value then
+	if CFG.REQUIRE_GOALIE_ROLE and c.goalie and not c.goalie.Value then
 		return false
 	end
-	if CFG.REQUIRE_IN_PENALTY and inPenalty and inPenalty:IsA("BoolValue") and not inPenalty.Value then
+	if CFG.REQUIRE_IN_PENALTY and c.inPenalty and not c.inPenalty.Value then
 		return false
 	end
 	return true
 end
 
 local function playerHasBall(character)
-	local values = character:FindFirstChild("Values")
-	local hasBall = values and values:FindFirstChild("HasBall")
-	return hasBall ~= nil and hasBall:IsA("BoolValue") and hasBall.Value
+	local hasBall = getValues(character).hasBall
+	return hasBall ~= nil and hasBall.Value
+end
+
+local function readValue(character, name)
+	local c = getValues(character)
+	local v = nil
+	if name == "HasBall" then
+		v = c.hasBall
+	elseif name == "Goalie" then
+		v = c.goalie
+	elseif name == "IsInPenalty" then
+		v = c.inPenalty
+	end
+	if v then
+		return v.Value
+	end
+	return nil
 end
 
 local function tryDive()
@@ -525,7 +618,7 @@ local function pinToHold(root, now)
 end
 
 ------------------------------------------------------------------
--- Vong lap chinh
+-- Mat dat / dinh khung thanh (do luc chay, co throttle)
 ------------------------------------------------------------------
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -556,6 +649,22 @@ local function getGroundY(character, rootPos)
 	return nil
 end
 
+local groundCache = { y = nil, t = -math.huge, x = 0, z = 0 }
+
+local function getGroundYCached(character, rootPos, now)
+	local g = groundCache
+	local dx = rootPos.X - g.x
+	local dz = rootPos.Z - g.z
+	if now - g.t < CFG.GROUND_RECHECK and dx * dx + dz * dz < 16 then
+		return g.y
+	end
+	g.t = now
+	g.x = rootPos.X
+	g.z = rootPos.Z
+	g.y = getGroundY(character, rootPos)
+	return g.y
+end
+
 local function updateGoalTop(now)
 	if goalTopY or now - lastGoalSearch < 2 then
 		return
@@ -577,8 +686,8 @@ local function updateGoalTop(now)
 	goalTopY = top
 end
 
-local function computeHeightLimits(character, root, humanoid, rootPos, ball)
-	local groundY = getGroundY(character, rootPos)
+local function computeHeightLimits(character, root, humanoid, rootPos, now)
+	local groundY = getGroundYCached(character, rootPos, now)
 	local stand = CFG.MIN_ROOT_HEIGHT
 	if humanoid then
 		stand = math.max(stand, humanoid.HipHeight + root.Size.Y / 2)
@@ -588,7 +697,7 @@ local function computeHeightLimits(character, root, humanoid, rootPos, ball)
 	local ballMinY
 	if groundY then
 		minRootY = groundY + stand
-		ballMinY = groundY + ball.Size.Y / 2
+		ballMinY = groundY + CFG.BALL_HALF_HEIGHT
 	else
 		minRootY = rootPos.Y - CFG.MIN_Y_BELOW_ROOT
 		ballMinY = minRootY
@@ -605,15 +714,9 @@ local function computeHeightLimits(character, root, humanoid, rootPos, ball)
 	return groundY, minRootY, maxRootY, ballMinY
 end
 
-local function readValue(character, name)
-	local values = character:FindFirstChild("Values")
-	local v = values and values:FindFirstChild(name)
-	if v and v:IsA("ValueBase") then
-		return v.Value
-	end
-	return nil
-end
-
+------------------------------------------------------------------
+-- Vong lap chinh
+------------------------------------------------------------------
 local function step(dt)
 	if not enabled then
 		return
@@ -639,30 +742,47 @@ local function step(dt)
 	if holdPos and now >= holdUntil then
 		holdPos = nil
 	end
-	updateGoalTop(now)
 
 	local ballPos = ball.Position
 	local ballVel = updateBallVelocity(ball, dt)
 	local ballSpeed = ballVel.Magnitude
-	local isFast = ballSpeed >= CFG.FAST_BALL_SPEED
-	local gravityY = -workspace.Gravity * CFG.GRAVITY_SCALE
 	local rootPos = root.Position
 	local ballDist = (ballPos - rootPos).Magnitude
-	local lead = computeLeadTime()
-	local speed = isFast and CFG.FAST_SPEED or CFG.SPEED
-	local closeMode = ballDist <= CFG.CLOSE_RANGE
 
-	local hasBallNow = readValue(character, "HasBall") == true
-	if hasBallNow and not lastHasBall then
-		catchCount = catchCount + 1
-		if CFG.DEBUG then
+	if CFG.DEBUG then
+		local hasBallNow = readValue(character, "HasBall") == true
+		if hasBallNow and not lastHasBall then
+			catchCount = catchCount + 1
 			print(string.format("[AutoGK] HasBall=true (lan %d) dist=%.1f speed=%.0f leadExtra=%+.2f",
 				catchCount, ballDist, ballSpeed, leadExtra))
 		end
+		lastHasBall = hasBallNow
 	end
-	lastHasBall = hasBallNow
 
-	local groundY, minRootY, maxRootY, ballMinY = computeHeightLimits(character, root, humanoid, rootPos, ball)
+	-- Thoat som: bong qua xa de chan hoac Dive thi khong tinh gi them (phan lon thoi gian roi vao day)
+	local reach = math.max(
+		CFG.MAX_DISTANCE_FAST,
+		CFG.DIVE_TRIGGER_RADIUS + ballSpeed * CFG.DIVE_LEAD_TIME
+			+ 0.5 * workspace.Gravity * CFG.DIVE_LEAD_TIME * CFG.DIVE_LEAD_TIME + 2
+	)
+	if ballDist > reach then
+		holdPos = nil
+		return
+	end
+	if playerHasBall(character) then
+		holdPos = nil
+		return
+	end
+
+	updateGoalTop(now)
+
+	local isFast = ballSpeed >= CFG.FAST_BALL_SPEED
+	local gravityY = -workspace.Gravity * CFG.GRAVITY_SCALE
+	local lead = computeLeadTime(now)
+	local speed = isFast and CFG.FAST_SPEED or CFG.SPEED
+	local closeMode = ballDist <= CFG.CLOSE_RANGE
+
+	local groundY, minRootY, maxRootY, ballMinY = computeHeightLimits(character, root, humanoid, rootPos, now)
 	local point, tArrive, dMin = closestApproach(rootPos, ballPos, ballVel, lead, gravityY, ballMinY)
 
 	if CFG.DEBUG then
@@ -684,14 +804,14 @@ local function step(dt)
 				tostring(holdPos ~= nil)
 			))
 		end
+		if closeMode and ballSpeed > 5 and now - lastCloseDebug > 0.2 then
+			lastCloseDebug = now
+			print(string.format("[AutoGK][gan] speed=%.0f dist=%.1f dMin=%.2f tArr=%.2f leadExtra=%+.2f snap=%s dive=%s",
+				ballSpeed, ballDist, dMin, tArrive, leadExtra, tostring(snapEnabled), tostring(diveEnabled)))
+		end
 	end
 
-	if CFG.DEBUG and closeMode and ballSpeed > 5 and now - lastCloseDebug > 0.2 then
-		lastCloseDebug = now
-		print(string.format("[AutoGK][gan] speed=%.0f dist=%.1f dMin=%.2f tArr=%.2f leadExtra=%+.2f snap=%s dive=%s",
-			ballSpeed, ballDist, dMin, tArrive, leadExtra, tostring(snapEnabled), tostring(diveEnabled)))
-	end
-
+	-- Bong bay qua xa ngang -> khong phai moi nguy, khong duoi len troi
 	if CFG.IGNORE_OVER_BAR and point.Y > maxRootY + CFG.OVER_BAR_SLACK then
 		holdPos = nil
 		return
@@ -715,7 +835,8 @@ local function step(dt)
 		end
 		local shouldDive = diveEnabled and ballDist > CFG.CLOSE_NO_DIVE_RANGE
 			and tHit ~= nil and tHit <= CFG.DIVE_LEAD_TIME
-		if shouldDive then
+		-- chi quay mat + Dive khi het cooldown (tranh ghi CFrame moi frame trong luc cho)
+		if shouldDive and now - lastDiveTime >= CFG.DIVE_COOLDOWN then
 			local flat = Vector3.new(ballPos.X, rootPos.Y, ballPos.Z)
 			if (flat - rootPos).Magnitude > 0.5 then
 				root.CFrame = CFrame.lookAt(rootPos, flat)
@@ -729,10 +850,6 @@ local function step(dt)
 
 	-- 2) Chan bong
 	if CFG.CHASE_ONLY_WHEN_GK and not isGoalieContextValid(character) then
-		return
-	end
-	if playerHasBall(character) then
-		holdPos = nil
 		return
 	end
 
@@ -807,6 +924,9 @@ env.__AutoGKCleanup = function()
 	end
 	table.clear(connections)
 	enabled = false
+	if borderTween then
+		borderTween:Cancel()
+	end
 	if screenGui then
 		screenGui:Destroy()
 	end
