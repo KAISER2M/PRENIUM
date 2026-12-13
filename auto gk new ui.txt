@@ -1,6 +1,3 @@
--- AutoGK Lite: ban toi uu CPU cua AutoGK v3 + UI nho gon (74x74). Cai dat giu nguyen: Snap ON, Dive ON, Lead +0.02
--- Phim: K bat/tat (hoac bam truc tiep tren UI), L Snap, J Dive.
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -15,14 +12,17 @@ local player = Players.LocalPlayer
 ------------------------------------------------------------------
 local CFG = {
 	START_ENABLED = true,
-	DEBUG = false,               -- in thong so ra console; tat khi da chinh xong (bat len se ton them CPU)
+	AUTO_TRUST = true,           -- [v7] tu do sai so du doan roi tu chinh CURVE_TRUST (chua kiem chung trong game; false = giu CURVE_TRUST co dinh)
+	AUTO_TRUST_BATCH = 8,        -- [v6] so mau cong (kind ~= none) cho moi lan cap nhat
+	REC_TAU = 0.3,               -- [v6] giay: khoang so du doan voi thuc te
+	REC_INTERVAL = 0.05,         -- [v6] giay giua 2 lan chup du doan
 	UI_ANIMATE = true,           -- vien xoay bang Tween (engine tu chay); false = tat han cho nhe nhat
 	TOGGLE_KEY = Enum.KeyCode.K,
 	SNAP_TOGGLE_KEY = Enum.KeyCode.L,
 	DIVE_TOGGLE_KEY = Enum.KeyCode.J,
 
 	-- Di chuyen
-	SPEED = 100,                 -- studs/giay khi di bo
+	SPEED = 120,                 -- studs/giay khi di bo
 	FAST_SPEED = 140,            -- [CHUA HIEU CHUAN] toc do di bo khi bong manh
 	FAST_BALL_SPEED = 67,        -- bong >= toc do nay = "bong manh"
 	MAX_DISTANCE = 32,           -- pham vi cho bong cham / di bo
@@ -45,6 +45,24 @@ local CFG = {
 	LEAD_RECHECK = 0.25,         -- doc lai ping toi da moi bay nhieu giay (ping doi cham, khong can moi frame)
 	MIN_Y_BELOW_ROOT = 2,        -- khong dich xuong thap hon root - gia tri nay (xap xi mat dat)
 
+	-- [v5] Sut xoay / sut cong
+	CURVE_MODEL = "auto",        -- "auto" = tu chon; "accel" / "turn" = ep dung 1 mo hinh (de so sanh khi choi thu); "off" = chi thang + trong luc
+	CURVE_WINDOW = 0.35,         -- [CHUA HIEU CHUAN] do dai cua so mau (giay). Dai = it nhieu hon nhung tre phat hien doi huong
+	CURVE_MIN_SAMPLES = 4,       -- can it nhat chung nay mau KHAC NHAU (mau trung lap do replication bi bo) moi tin vao mo hinh cong
+	CURVE_MIN_SPAN = 0.10,       -- va cua so mau phai dai it nhat chung nay giay
+	CURVE_MIN_HSPEED = 5,        -- van toc ngang < gia tri nay thi bo qua mau khi uoc luong omega (goc huong vo nghia)
+	CURVE_MAX_ACCEL = 200,       -- [CHUA HIEU CHUAN] tran gia toc ngang them vao (studs/s^2)
+	CURVE_MAX_ACCEL_Y = 60,      -- [CHUA HIEU CHUAN] tran gia toc doc them vao ngoai trong luc (Magnus: bong lao xuong / nang len)
+	CURVE_MAX_TURN = 6,          -- [CHUA HIEU CHUAN] tran toc do xoay huong (rad/s)
+	CURVE_USE_VERTICAL = true,   -- false = chi cong ngang, phuong thang dung van chi dung trong luc
+	CURVE_TRUST = 1.0,           -- [CHUA HIEU CHUAN] he so nhan len do cong da uoc luong (0..1). Neu luc cong cua game yeu dan khi bong bay thi diem chan
+	                             -- du doan se cong qua da: ha xuong 0.5-0.8. 1.0 = giu nguyen do cong do duoc (dung khi cong deu).
+	CURVE_MIN_ERR = 0.15,        -- studs (RMS): mo hinh "none" sai it hon muc nay thi khong can doi mo hinh
+	CURVE_ACCEPT_RATIO = 0.7,    -- [CHUA HIEU CHUAN] mo hinh cong phai co sai so < ratio * sai so cua "none" moi duoc chon
+	CURVE_BREAK_DV = 25,         -- studs/s: van toc nhay hon (DV + RATE*dt) giua 2 mau = va cham/da bong, xoa bo dem
+	CURVE_BREAK_DV_RATE = 300,   -- studs/s^2
+	CURVE_BREAK_POS = 8,         -- studs: vi tri lech khoi noi suy tu van toc hon muc nay = dich chuyen, xoa bo dem
+
 	-- Chan bong
 	HIT_RADIUS = 1.6,            -- [CHUA HIEU CHUAN] quy dao di qua trong ban kinh nay quanh ban = dang chan roi, dung yen
 	CLOSE_RANGE = 12,            -- [CHUA HIEU CHUAN] bong trong ban kinh nay = che do gan: snap moi toc do, bam sat bong
@@ -55,7 +73,7 @@ local CFG = {
 	GROUND_RECHECK = 0.15,       -- raycast dat toi da moi bay nhieu giay (hoac khi di chuyen > 4 studs)
 	MIN_ROOT_HEIGHT = 3,         -- [CHUA HIEU CHUAN] do cao root khi dung tren mat dat (toi thieu)
 	MAX_ROOT_HEIGHT = 14,        -- [CHUA HIEU CHUAN] tran do cao root so voi mat dat khi khong do duoc xa ngang
-	GOAL_TOP_MARGIN = 1.5,       -- tran = dinh khung thanh (do tu workspace.Goals) + gia tri nay
+	GOAL_TOP_MARGIN = 1.5,       -- chi dung cho IGNORE_OVER_BAR: bong cao hon dinh khung thanh + gia tri nay = bay qua xa
 	GOAL_HEIGHT_SANITY = 30,     -- bo qua so do neu dinh "khung thanh" cao hon mat dat qua gia tri nay
 	IGNORE_OVER_BAR = true,      -- bong bay cao hon tran = bay qua xa, khong duoi
 	OVER_BAR_SLACK = 1,
@@ -63,10 +81,16 @@ local CFG = {
 	HIGH_Y = 6,                  -- diem chan cao hon muc nay thi dung offset cao
 	HIGH_ROOT_Y_OFFSET = 0,      -- [CHUA HIEU CHUAN] offset Y cho bong cao (xa ngang)
 
+	-- [v4] Chong ket tren noc khung thanh / nam ngang
+	ROOT_BELOW_GOAL_TOP = 2.0,   -- [CHUA HIEU CHUAN] tran DAT root = dinh khung thanh - gia tri nay (ban cu: +1.5 => root nam ngang tren noc, bi day len luoi)
+	DIVE_CHASE_PAUSE = 0.4,      -- [CHUA HIEU CHUAN] sau khi Dive, khong snap/di bo trong khoang nay de Dive khong bi huy (ban cu van snap, zero van toc moi frame)
+	ROOF_INSET = 1.0,            -- root cao hon (dinh khung thanh - gia tri nay) = dang o tren noc
+	STUCK_TIME = 0.8,            -- [CHUA HIEU CHUAN] o tren noc lien tuc qua so giay nay = ket, tra ve cho dung gan nhat
+	SAFE_MAX_ABOVE = 1.5,        -- cho dung "an toan": root cao hon do cao dung toi da bay nhieu stud
+	UPRIGHT_MIN_UP = 0.6,        -- UpVector.Y toi thieu de coi la dang dung (khong nam ngang)
+
 	-- Auto GK
 	AUTO_GK_ENABLED = true,
-	REQUIRE_GOALIE_ROLE = true,
-	REQUIRE_IN_PENALTY = true,
 	DIVE_TRIGGER_RADIUS = 10,
 	DIVE_LEAD_TIME = 0.35,
 	CLOSE_NO_DIVE_RANGE = 5,     -- bong trong ban kinh nay thi KHONG Dive (Dive lao ban di qua bong), thay vao do bam bong
@@ -111,16 +135,34 @@ local snapEnabled = CFG.SNAP_ENABLED
 local connections = {}
 local diveEnabled = true
 local leadExtra = CFG.LEAD_EXTRA
-local catchCount = 0
-local lastHasBall = false
-local lastCloseDebug = 0
 
 -- Trang thai chan bong
 local holdPos = nil
 local holdUntil = 0
 local divePauseUntil = 0
 local lastDiveTime = 0
-local lastDebug = 0
+
+-- [v4] Trang thai chong ket
+local noChaseUntil = 0          -- trong khoang nay KHONG snap/di bo (sau Dive hoac sau khi go ket)
+local lastFlatLook = Vector3.new(0, 0, -1)
+local safeCF = nil              -- cho dung gan nhat (dung thang, gan mat dat)
+local safeCharacter = nil
+local lastSafeTime = -math.huge
+local stuckSince = nil
+local lastRecover = -math.huge
+
+-- Diem neo dung de tinh "gan quy dao nhat": CO DINH trong suot mot lan ruot bong, KHONG doi theo
+-- vi tri hien tai moi frame. Ly do sua: closestApproach truoc đay dung rootPos (vi tri HIEN TAI, da
+-- doi vi minh vua di) lam moc, nen moi lan minh nhich lai gan, no chon lai mot diem khac tren quy dao
+-- gan cho moi dung hon - thanh ra minh duoi theo chinh vi tri cua minh chu khong phai noi bong se toi,
+-- va cu the la trôi theo sau bong. Neo lai vi tri luc BAT DAU ruot (hoac luc danh dau la het moi de,
+-- xem cac cho reset o duoi) de diem chan la MOT diem co dinh tren quy dao, khong truot theo minh nua.
+local anchorPos = nil
+local ANCHOR_RESET_DIST = 150 -- stud; neo xa hon muc nay so voi vi tri hien tai la bat thuong (hoi sinh...), coi nhu het han
+
+local function resetAnchor()
+	anchorPos = nil
+end
 
 -- Trang thai theo doi bong
 local trackedBall = nil
@@ -265,6 +307,7 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 					holdPos = nil
 					trackedBall = nil
 					lastBallPos = nil
+					resetAnchor()
 				end
 				updateUIState()
 			end
@@ -355,34 +398,57 @@ local function getBallTarget()
 end
 
 ------------------------------------------------------------------
--- Toan hoc thuan (so thuc, khong tao Vector3 trong vong lap)
+-- Toan hoc thuan (so thuc, khong dung kieu Roblox; khoi nay duoc trich ra kiem tra rieng bang Luau CLI)
 ------------------------------------------------------------------
-local function trajDist2(t, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
-	local py = by + vy * t + halfG * t * t
-	if py < minY then
-		py = minY
+-- >>> PURE-MATH BEGIN
+local function clampNum(x, lo, hi)
+	if x < lo then
+		return lo
+	elseif x > hi then
+		return hi
 	end
-	local dx = bx + vx * t - rx
-	local dy = py - ry
-	local dz = bz + vz * t - rz
+	return x
+end
+
+-- Vi tri bong tai thoi diem t (giay) ke tu luc lay mau, theo mo hinh M:
+--   M.bx..bz vi tri, M.vx..vz van toc, M.ax/az gia toc ngang, M.ay gia toc doc (da gom trong luc),
+--   M.om toc do xoay huong ngang (rad/s; khac 0 = mo hinh "turn", khi do ax/az khong dung),
+--   M.minY san (bong khong xuyen xuong duoi).
+-- He toa do: Roblox, Y huong len, (x, z) la mat phang ngang; omega > 0 xoay tu +X sang +Z.
+local function modelPoint(M, t)
+	local x, z
+	local om = M.om
+	if om > 1e-4 or om < -1e-4 then
+		local s = math.sin(om * t)
+		local c = math.cos(om * t)
+		local inv = 1 / om
+		x = M.bx + (M.vx * s - M.vz * (1 - c)) * inv
+		z = M.bz + (M.vx * (1 - c) + M.vz * s) * inv
+	else
+		x = M.bx + M.vx * t + 0.5 * M.ax * t * t
+		z = M.bz + M.vz * t + 0.5 * M.az * t * t
+	end
+	local y = M.by + M.vy * t + 0.5 * M.ay * t * t
+	if y < M.minY then
+		y = M.minY
+	end
+	return x, y, z
+end
+
+-- Diem tren quy dao (t >= tMin) gan (rx, ry, rz) nhat: quet tho roi tinh chinh bang tim kiem tam phan.
+-- Quet tho buoc 1/32s lech toi ~2.3 studs khi bong 150 studs/s, nen bat buoc phai tinh chinh.
+local function distSq(M, t, rx, ry, rz)
+	local x, y, z = modelPoint(M, t)
+	local dx, dy, dz = x - rx, y - ry, z - rz
 	return dx * dx + dy * dy + dz * dz
 end
 
--- Diem tren quy dao (t >= tMin) gan rootPos nhat: quet tho roi tinh chinh bang tim kiem tam phan.
--- Quet tho buoc 1/32s lech toi ~2.3 studs khi bong 150 studs/s, nen bat buoc phai tinh chinh.
-local function closestApproach(rootPos, ballPos, ballVel, tMin, gravityY, minY)
-	local rx, ry, rz = rootPos.X, rootPos.Y, rootPos.Z
-	local bx, by, bz = ballPos.X, ballPos.Y, ballPos.Z
-	local vx, vy, vz = ballVel.X, ballVel.Y, ballVel.Z
-	local halfG = 0.5 * gravityY
-	local stepT = CFG.SAMPLE_STEP
-	local horizon = CFG.HORIZON
-
+local function closestApproachM(rx, ry, rz, M, tMin, horizon, stepT)
 	local coarseT = tMin
 	local coarseD2 = math.huge
 	local t = tMin
 	while t <= horizon do
-		local d2 = trajDist2(t, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+		local d2 = distSq(M, t, rx, ry, rz)
 		if d2 < coarseD2 then
 			coarseD2 = d2
 			coarseT = t
@@ -396,9 +462,7 @@ local function closestApproach(rootPos, ballPos, ballVel, tMin, gravityY, minY)
 		local third = (hi - lo) / 3
 		local m1 = lo + third
 		local m2 = hi - third
-		local d1 = trajDist2(m1, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
-		local d2 = trajDist2(m2, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
-		if d1 < d2 then
+		if distSq(M, m1, rx, ry, rz) < distSq(M, m2, rx, ry, rz) then
 			hi = m2
 		else
 			lo = m1
@@ -406,36 +470,333 @@ local function closestApproach(rootPos, ballPos, ballVel, tMin, gravityY, minY)
 	end
 
 	local bestT = (lo + hi) / 2
-	local bestD2 = trajDist2(bestT, rx, ry, rz, bx, by, bz, vx, vy, vz, halfG, minY)
+	local bestD2 = distSq(M, bestT, rx, ry, rz)
 	if bestD2 > coarseD2 then
 		bestT = coarseT
 		bestD2 = coarseD2
 	end
-
-	local py = by + vy * bestT + halfG * bestT * bestT
-	if py < minY then
-		py = minY
-	end
-	return Vector3.new(bx + vx * bestT, py, bz + vz * bestT), bestT, math.sqrt(bestD2)
+	local bx, by, bz = modelPoint(M, bestT)
+	return bx, by, bz, bestT, math.sqrt(bestD2)
 end
 
-local function timeToEnterRadius(rootPos, ballPos, ballVel, radius, gravityY)
-	local rx, ry, rz = rootPos.X, rootPos.Y, rootPos.Z
-	local bx, by, bz = ballPos.X, ballPos.Y, ballPos.Z
-	local vx, vy, vz = ballVel.X, ballVel.Y, ballVel.Z
-	local halfG = 0.5 * gravityY
+local function timeToEnterRadiusM(rx, ry, rz, M, radius, horizon, stepT)
 	local r2 = radius * radius
 	local t = 0
-	while t <= CFG.HORIZON do
-		local dx = bx + vx * t - rx
-		local dy = by + vy * t + halfG * t * t - ry
-		local dz = bz + vz * t - rz
-		if dx * dx + dy * dy + dz * dz <= r2 then
+	while t <= horizon do
+		if distSq(M, t, rx, ry, rz) <= r2 then
 			return t
 		end
-		t = t + CFG.SAMPLE_STEP
+		t = t + stepT
 	end
 	return nil
+end
+
+-- Bo dem mau (vong tron, cap phat truoc): moi mau = thoi gian, vi tri, van toc, goc huong ngang (da unwrap)
+local CURVE_CAP = 32
+local curveBuf = { n = 0, head = 1, rawPrev = nil, phiAcc = 0, epoch = 0 } -- epoch tang moi lan xoa bo dem (da/cham/dich chuyen)
+for i = 1, CURVE_CAP do
+	curveBuf[i] = { t = 0, px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0, phi = nil }
+end
+
+local function curveReset()
+	curveBuf.epoch = curveBuf.epoch + 1
+	curveBuf.n = 0
+	curveBuf.head = 1
+	curveBuf.rawPrev = nil
+	curveBuf.phiAcc = 0
+end
+
+local function slotAt(i)
+	return curveBuf[(curveBuf.head + i - 2) % CURVE_CAP + 1]
+end
+
+local function curvePop()
+	curveBuf.head = curveBuf.head % CURVE_CAP + 1
+	curveBuf.n = curveBuf.n - 1
+end
+
+local function curvePush(t, px, py, pz, vx, vy, vz)
+	local B = curveBuf
+	if B.n > 0 then
+		local last = slotAt(B.n)
+		local dt = t - last.t
+		if dt > 0.5 or dt < 0 then
+			curveReset()
+		elseif px == last.px and py == last.py and pz == last.pz
+			and vx == last.vx and vy == last.vy and vz == last.vz then
+			return -- mau trung (replication chua cap nhat), khong them thong tin
+		else
+			local dvx, dvy, dvz = vx - last.vx, vy - last.vy, vz - last.vz
+			local dv = math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz)
+			local ex = px - (last.px + 0.5 * (last.vx + vx) * dt)
+			local ey = py - (last.py + 0.5 * (last.vy + vy) * dt)
+			local ez = pz - (last.pz + 0.5 * (last.vz + vz) * dt)
+			local ep = math.sqrt(ex * ex + ey * ey + ez * ez)
+			if dv > CFG.CURVE_BREAK_DV + CFG.CURVE_BREAK_DV_RATE * dt or ep > CFG.CURVE_BREAK_POS then
+				curveReset() -- da bong / va cham / dich chuyen: lich su cu khong con dung
+			end
+		end
+	end
+
+	while B.n > 0 and t - slotAt(1).t > CFG.CURVE_WINDOW do
+		curvePop()
+	end
+	if B.n >= CURVE_CAP then
+		curvePop()
+	end
+
+	local idx = (B.head + B.n - 1) % CURVE_CAP + 1
+	B.n = B.n + 1
+	local s = B[idx]
+	s.t, s.px, s.py, s.pz, s.vx, s.vy, s.vz = t, px, py, pz, vx, vy, vz
+
+	local hv = math.sqrt(vx * vx + vz * vz)
+	if hv >= CFG.CURVE_MIN_HSPEED then
+		local raw = math.atan2(vz, vx)
+		if B.rawPrev then
+			local d = raw - B.rawPrev
+			while d > math.pi do
+				d = d - 2 * math.pi
+			end
+			while d < -math.pi do
+				d = d + 2 * math.pi
+			end
+			B.phiAcc = B.phiAcc + d
+		else
+			B.phiAcc = raw
+		end
+		B.rawPrev = raw
+		s.phi = B.phiAcc
+	else
+		s.phi = nil
+	end
+end
+
+-- He so goc (hoi quy tuyen tinh binh phuong toi thieu) cua truong `field` theo thoi gian; bo qua mau thieu truong do.
+local function slopeOf(field)
+	local n = curveBuf.n
+	local sumT, sumY, c = 0, 0, 0
+	for i = 1, n do
+		local s = slotAt(i)
+		local y = s[field]
+		if y then
+			sumT = sumT + s.t
+			sumY = sumY + y
+			c = c + 1
+		end
+	end
+	if c < 2 then
+		return nil
+	end
+	local tm, ym = sumT / c, sumY / c
+	local num, den = 0, 0
+	for i = 1, n do
+		local s = slotAt(i)
+		local y = s[field]
+		if y then
+			local dt = s.t - tm
+			num = num + dt * (y - ym)
+			den = den + dt * dt
+		end
+	end
+	if den < 1e-9 then
+		return nil
+	end
+	return num / den
+end
+
+-- Sai so RMS (studs) cua mot ung vien khi "phat lai" tu mau cu nhat toi cac mau con lai
+local fitScratch = { bx = 0, by = 0, bz = 0, vx = 0, vy = 0, vz = 0, ax = 0, az = 0, ay = 0, om = 0, minY = 0 }
+
+local function candidateError(first, n, ax, az, ay, om, minY)
+	local E = fitScratch
+	E.bx, E.by, E.bz = first.px, first.py, first.pz
+	E.vx, E.vy, E.vz = first.vx, first.vy, first.vz
+	E.ax, E.az, E.ay, E.om, E.minY = ax, az, ay, om, minY
+	local sum = 0
+	for i = 2, n do
+		local s = slotAt(i)
+		local x, y, z = modelPoint(E, s.t - first.t)
+		local dx, dy, dz = s.px - x, s.py - y, s.pz - z
+		sum = sum + dx * dx + dy * dy + dz * dz
+	end
+	return math.sqrt(sum / (n - 1))
+end
+
+-- Chon mo hinh cho qua bong dang bay. Tra ve bang dung chung (khong cap phat moi) gom:
+--   kind = "none" | "accel" | "turn", ax, az, ay (gia toc doc DA gom trong luc), om, err0 (sai so cua "none"), err (sai so cua cai da chon), n (so mau)
+local fit = { kind = "none", ax = 0, az = 0, ay = 0, om = 0, err0 = 0, err = 0, n = 0 }
+
+local function fitCurve(gravityY, minY)
+	local B = curveBuf
+	local n = B.n
+	fit.kind, fit.ax, fit.az, fit.ay, fit.om, fit.err0, fit.err, fit.n = "none", 0, 0, gravityY, 0, 0, 0, n
+
+	local mode = CFG.CURVE_MODEL
+	if mode == "off" or n < CFG.CURVE_MIN_SAMPLES then
+		return fit
+	end
+	local first, last = slotAt(1), slotAt(n)
+	if last.t - first.t < CFG.CURVE_MIN_SPAN then
+		return fit
+	end
+
+	-- Ung vien "accel"
+	local ax = slopeOf("vx") or 0
+	local az = slopeOf("vz") or 0
+	local ah = math.sqrt(ax * ax + az * az)
+	if ah > CFG.CURVE_MAX_ACCEL then
+		local k = CFG.CURVE_MAX_ACCEL / ah
+		ax, az = ax * k, az * k
+	end
+
+	-- Phan doc: chi tin khi bong o tren san suot ca cua so (tren san/lan thi vy nhieu)
+	local ay = gravityY
+	if CFG.CURVE_USE_VERTICAL then
+		local airborne = true
+		for i = 1, n do
+			if slotAt(i).py < minY + 0.3 then
+				airborne = false
+				break
+			end
+		end
+		if airborne then
+			local sy = slopeOf("vy")
+			if sy then
+				ay = gravityY + clampNum(sy - gravityY, -CFG.CURVE_MAX_ACCEL_Y, CFG.CURVE_MAX_ACCEL_Y)
+			end
+		end
+	end
+
+	-- Ung vien "turn"
+	local om = slopeOf("phi")
+	if om then
+		om = clampNum(om, -CFG.CURVE_MAX_TURN, CFG.CURVE_MAX_TURN)
+	end
+
+	local err0 = candidateError(first, n, 0, 0, gravityY, 0, minY)
+	local errA = candidateError(first, n, ax, az, ay, 0, minY)
+	local errT = om and candidateError(first, n, 0, 0, ay, om, minY) or math.huge
+	fit.err0 = err0
+
+	local kind = "none"
+	if mode == "accel" then
+		kind = "accel"
+	elseif mode == "turn" then
+		kind = om and "turn" or "none"
+	else
+		local bestKind, bestErr = "accel", errA
+		if errT < bestErr then
+			bestKind, bestErr = "turn", errT
+		end
+		if err0 > CFG.CURVE_MIN_ERR and bestErr < err0 * CFG.CURVE_ACCEPT_RATIO then
+			kind = bestKind
+		end
+	end
+
+	-- CURVE_TRUST chi anh huong phan DU DOAN (ngoai suy); sai so chon mo hinh o tren dung gia tri chua nhan
+	local trust = clampNum(CFG.CURVE_TRUST, 0, 1)
+	if kind == "accel" then
+		fit.kind, fit.ax, fit.az, fit.om, fit.err = "accel", ax * trust, az * trust, 0, errA
+		fit.ay = gravityY + (ay - gravityY) * trust
+	elseif kind == "turn" then
+		fit.kind, fit.ax, fit.az, fit.om, fit.err = "turn", 0, 0, om * trust, errT
+		fit.ay = gravityY + (ay - gravityY) * trust
+	else
+		fit.err = err0
+	end
+	return fit
+end
+-- Bo tu hieu chuan: do sai so du doan that. Moi "mau" = anh chup mo hinh luc t0; sau REC_TAU giay so voi vi tri bong that.
+-- Vong tron cap phat truoc, khong cap phat trong luc chay.
+local REC_CAP = 48
+local rec = {
+	head = 1, n = 0, lastAdd = -math.huge,
+	bNum = 0, bDen = 0, bN = 0, sStar = 0,
+}
+for i = 1, REC_CAP do
+	rec[i] = {
+		t0 = 0, epoch = 0, kind = "none", g = 0,
+		bx = 0, by = 0, bz = 0, vx = 0, vy = 0, vz = 0, ax = 0, az = 0, ay = 0, om = 0, minY = 0,
+	}
+end
+local recFit = { bx = 0, by = 0, bz = 0, vx = 0, vy = 0, vz = 0, ax = 0, az = 0, ay = 0, om = 0, minY = 0 }
+local recPlain = { bx = 0, by = 0, bz = 0, vx = 0, vy = 0, vz = 0, ax = 0, az = 0, ay = 0, om = 0, minY = 0 }
+
+local function recReset()
+	rec.head = 1
+	rec.n = 0
+end
+
+local function recAdd(now, epoch, Mm, kind, gravityY)
+	if now - rec.lastAdd < CFG.REC_INTERVAL then
+		return
+	end
+	rec.lastAdd = now
+	if rec.n >= REC_CAP then
+		rec.head = rec.head % REC_CAP + 1
+		rec.n = rec.n - 1
+	end
+	local e = rec[(rec.head + rec.n - 1) % REC_CAP + 1]
+	rec.n = rec.n + 1
+	e.t0, e.epoch, e.kind, e.g = now, epoch, kind, gravityY
+	e.bx, e.by, e.bz, e.vx, e.vy, e.vz = Mm.bx, Mm.by, Mm.bz, Mm.vx, Mm.vy, Mm.vz
+	e.ax, e.az, e.ay, e.om, e.minY = Mm.ax, Mm.az, Mm.ay, Mm.om, Mm.minY
+end
+
+-- Doi chieu cac mau da du REC_TAU. (bx, by, bz) = vi tri bong hien tai. Mau co epoch khac (bong da bi cham/da/dich chuyen) bi bo.
+local function recResolve(now, epoch, bx, by, bz)
+	while rec.n > 0 do
+		local e = rec[rec.head]
+		local elapsed = now - e.t0
+		if elapsed < CFG.REC_TAU then
+			break
+		end
+		rec.head = rec.head % REC_CAP + 1
+		rec.n = rec.n - 1
+		if e.epoch == epoch and elapsed <= CFG.REC_TAU + 0.15 then
+			local F, P = recFit, recPlain
+			F.bx, F.by, F.bz, F.vx, F.vy, F.vz = e.bx, e.by, e.bz, e.vx, e.vy, e.vz
+			F.ax, F.az, F.ay, F.om, F.minY = e.ax, e.az, e.ay, e.om, e.minY
+			P.bx, P.by, P.bz, P.vx, P.vy, P.vz = e.bx, e.by, e.bz, e.vx, e.vy, e.vz
+			P.ax, P.az, P.ay, P.om, P.minY = 0, 0, e.g, 0, e.minY
+			local fx, fy, fz = modelPoint(F, elapsed)
+			local px, py, pz = modelPoint(P, elapsed)
+			-- s* = he so toi uu nhan len phan "cong" (fit - thang) de khop thuc te nhat (binh phuong toi thieu)
+			if e.kind ~= "none" then
+				local dfx, dfy, dfz = fx - px, fy - py, fz - pz
+				local dpx, dpy, dpz = bx - px, by - py, bz - pz
+				rec.bNum = rec.bNum + dfx * dpx + dfy * dpy + dfz * dpz
+				rec.bDen = rec.bDen + dfx * dfx + dfy * dfy + dfz * dfz
+				rec.bN = rec.bN + 1
+				if rec.bN >= CFG.AUTO_TRUST_BATCH then
+					if rec.bDen > 1 then
+						local sStar = clampNum(rec.bNum / rec.bDen, 0, 1.5)
+						rec.sStar = sStar
+						if CFG.AUTO_TRUST then
+							CFG.CURVE_TRUST = clampNum(CFG.CURVE_TRUST * (1 + 0.5 * (sStar - 1)), 0.2, 1)
+						end
+					end
+					rec.bNum, rec.bDen, rec.bN = 0, 0, 0
+				end
+			end
+
+		end
+	end
+end
+
+-- <<< PURE-MATH END
+
+-- Mo hinh dang dung de du doan; nap lai moi frame tu trang thai hien tai cua bong + ket qua fitCurve
+local M = { bx = 0, by = 0, bz = 0, vx = 0, vy = 0, vz = 0, ax = 0, az = 0, ay = 0, om = 0, minY = 0 }
+
+local function loadModel(ballPos, ballVel, gravityY, minY)
+	local f = fitCurve(gravityY, minY)
+	M.bx, M.by, M.bz = ballPos.X, ballPos.Y, ballPos.Z
+	M.vx, M.vy, M.vz = ballVel.X, ballVel.Y, ballVel.Z
+	M.ax, M.az, M.ay, M.om = f.ax, f.az, f.ay, f.om
+	M.minY = minY
+	return f
 end
 
 local cachedPing = 0.05
@@ -459,6 +820,8 @@ local function updateBallVelocity(ball, dt)
 		trackedBall = ball
 		lastBallPos = pos
 		smoothedVel = ball.AssemblyLinearVelocity
+		curveReset()
+		curvePush(os.clock(), pos.X, pos.Y, pos.Z, smoothedVel.X, smoothedVel.Y, smoothedVel.Z)
 		return smoothedVel
 	end
 	local assembly = ball.AssemblyLinearVelocity
@@ -472,7 +835,19 @@ local function updateBallVelocity(ball, dt)
 		smoothedVel = smoothedVel:Lerp(measured, 0.5)
 	end
 	lastBallPos = pos
+	curvePush(os.clock(), pos.X, pos.Y, pos.Z, smoothedVel.X, smoothedVel.Y, smoothedVel.Z)
 	return smoothedVel
+end
+
+-- [v4] Chi giu huong NHIN ngang (yaw), bo nghieng/nam ngang: moi lan ghi CFrame deu dung ham nay
+-- de nhan vat khong bi "dong bang" o tu the nam ngang cua Dive.
+local function uprightRotation(cf)
+	local look = cf.LookVector
+	local fx, fz = look.X, look.Z
+	if fx * fx + fz * fz > 0.09 then
+		lastFlatLook = Vector3.new(fx, 0, fz).Unit
+	end
+	return CFrame.lookAt(Vector3.zero, lastFlatLook)
 end
 
 ------------------------------------------------------------------
@@ -488,15 +863,13 @@ local function getCharacterParts()
 	return character, root, humanoid
 end
 
--- Cache cac BoolValue trong character.Values (khong FindFirstChild moi frame)
+-- Cache BoolValue HasBall trong character.Values (khong FindFirstChild moi frame)
 local valuesCache = {
 	character = nil,
 	folder = nil,
 	hasValues = false,
 	checkedAt = -math.huge,
 	hasBall = nil,
-	goalie = nil,
-	inPenalty = nil,
 }
 
 local function asBool(inst)
@@ -509,7 +882,7 @@ end
 local function getValues(character)
 	local c = valuesCache
 	local now = os.clock()
-	local missing = not c.hasBall or not c.goalie or not c.inPenalty
+	local missing = not c.hasBall
 	if c.character ~= character
 		or (c.folder and not c.folder.Parent)
 		or (missing and now - c.checkedAt > 0.5) then
@@ -518,15 +891,7 @@ local function getValues(character)
 		local folder = character:FindFirstChild("Values")
 		c.folder = folder
 		c.hasValues = folder ~= nil
-		if folder then
-			c.hasBall = asBool(folder:FindFirstChild("HasBall"))
-			c.goalie = asBool(folder:FindFirstChild("Goalie"))
-			c.inPenalty = asBool(folder:FindFirstChild("IsInPenalty"))
-		else
-			c.hasBall = nil
-			c.goalie = nil
-			c.inPenalty = nil
-		end
+		c.hasBall = folder and asBool(folder:FindFirstChild("HasBall")) or nil
 	end
 	return c
 end
@@ -536,16 +901,7 @@ local function isGoalieContextValid(character)
 		return false
 	end
 	local c = getValues(character)
-	if not c.hasValues then
-		return not CFG.REQUIRE_GOALIE_ROLE and not CFG.REQUIRE_IN_PENALTY
-	end
 	if c.hasBall and c.hasBall.Value then
-		return false
-	end
-	if CFG.REQUIRE_GOALIE_ROLE and c.goalie and not c.goalie.Value then
-		return false
-	end
-	if CFG.REQUIRE_IN_PENALTY and c.inPenalty and not c.inPenalty.Value then
 		return false
 	end
 	return true
@@ -554,22 +910,6 @@ end
 local function playerHasBall(character)
 	local hasBall = getValues(character).hasBall
 	return hasBall ~= nil and hasBall.Value
-end
-
-local function readValue(character, name)
-	local c = getValues(character)
-	local v = nil
-	if name == "HasBall" then
-		v = c.hasBall
-	elseif name == "Goalie" then
-		v = c.goalie
-	elseif name == "IsInPenalty" then
-		v = c.inPenalty
-	end
-	if v then
-		return v.Value
-	end
-	return nil
 end
 
 local function tryDive()
@@ -612,7 +952,7 @@ end
 
 local function pinToHold(root, now)
 	if holdPos and now < holdUntil and now >= divePauseUntil then
-		root.CFrame = CFrame.new(holdPos) * root.CFrame.Rotation
+		root.CFrame = CFrame.new(holdPos) * uprightRotation(root.CFrame) -- [v4] yaw-only
 		root.AssemblyLinearVelocity = Vector3.zero
 	end
 end
@@ -626,12 +966,20 @@ rayParams.RespectCanCollide = true
 
 local goalTopY = nil
 local lastGoalSearch = -math.huge
-local lastInitKey = ""
+local goalsFolder = nil -- [v4]
 
 local function getGroundY(character, rootPos)
 	local filter = { character }
 	if cachedModel then
 		table.insert(filter, cachedModel)
+	end
+	-- [v4] Loai khung thanh/luoi khoi raycast mat dat: khi dung/nam tren noc luoi, groundY van la MAT SAN,
+	-- nen cac gioi han do cao khong bi tinh lech theo noc luoi (ban cu: groundY = noc luoi => tran cao them 14 stud).
+	if not (goalsFolder and goalsFolder.Parent) then
+		goalsFolder = workspace:FindFirstChild("Goals")
+	end
+	if goalsFolder then
+		table.insert(filter, goalsFolder)
 	end
 	for _ = 1, 3 do
 		rayParams.FilterDescendantsInstances = filter
@@ -686,6 +1034,8 @@ local function updateGoalTop(now)
 	goalTopY = top
 end
 
+-- Tra ve: groundY, minRootY, maxRootY (tran cho IGNORE_OVER_BAR), ballMinY,
+--         placeMaxY (tran khi DAT root - [v4]), roofY (root cao hon = dang tren noc - [v4])
 local function computeHeightLimits(character, root, humanoid, rootPos, now)
 	local groundY = getGroundYCached(character, rootPos, now)
 	local stand = CFG.MIN_ROOT_HEIGHT
@@ -703,15 +1053,81 @@ local function computeHeightLimits(character, root, humanoid, rootPos, now)
 		ballMinY = minRootY
 	end
 
-	local maxRootY
+	local goalCeil = nil
 	if groundY and goalTopY and goalTopY > groundY + 3 and goalTopY < groundY + CFG.GOAL_HEIGHT_SANITY then
-		maxRootY = goalTopY + CFG.GOAL_TOP_MARGIN
+		goalCeil = goalTopY
+	end
+
+	local maxRootY
+	if goalCeil then
+		maxRootY = goalCeil + CFG.GOAL_TOP_MARGIN
 	else
 		maxRootY = (groundY or rootPos.Y) + CFG.MAX_ROOT_HEIGHT
 	end
 	maxRootY = math.max(maxRootY, minRootY)
 
-	return groundY, minRootY, maxRootY, ballMinY
+	local ceilY = goalCeil or ((groundY or rootPos.Y) + CFG.MAX_ROOT_HEIGHT)
+	local placeMaxY = math.max(minRootY, ceilY - CFG.ROOT_BELOW_GOAL_TOP)
+	local roofY = math.max(ceilY - CFG.ROOF_INSET, minRootY + 2.5)
+
+	return groundY, minRootY, maxRootY, ballMinY, placeMaxY, roofY
+end
+
+------------------------------------------------------------------
+-- [v4] Phat hien ket tren noc khung thanh va tra ve cho dung gan nhat
+------------------------------------------------------------------
+local function recoverIfStuck(character, root, humanoid, now)
+	if safeCharacter ~= character then
+		safeCharacter = character
+		safeCF = nil
+		stuckSince = nil
+	end
+
+	updateGoalTop(now)
+	local rootPos = root.Position
+	local groundY, minRootY, _, _, _, roofY = computeHeightLimits(character, root, humanoid, rootPos, now)
+	if not groundY then
+		stuckSince = nil
+		return false
+	end
+
+	local upright = root.CFrame.UpVector.Y >= CFG.UPRIGHT_MIN_UP
+
+	-- Ghi nho cho dung binh thuong (gan mat dat, dung thang, khong trong Dive) moi 0.25s
+	if upright and now >= noChaseUntil and rootPos.Y <= minRootY + CFG.SAFE_MAX_ABOVE
+		and now - lastSafeTime >= 0.25 then
+		lastSafeTime = now
+		safeCF = CFrame.new(rootPos) * uprightRotation(root.CFrame)
+	end
+
+	if rootPos.Y <= roofY then
+		stuckSince = nil
+		return false
+	end
+
+	stuckSince = stuckSince or now
+	if now - stuckSince < CFG.STUCK_TIME or now - lastRecover < 1 then
+		return false
+	end
+
+	lastRecover = now
+	stuckSince = nil
+	holdPos = nil
+	resetAnchor()
+	noChaseUntil = now + 0.5
+	if safeCF then
+		root.CFrame = safeCF
+	else
+		root.CFrame = CFrame.new(rootPos) * uprightRotation(root.CFrame)
+	end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	if humanoid then
+		pcall(function()
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+	return true
 end
 
 ------------------------------------------------------------------
@@ -727,6 +1143,10 @@ local function step(dt)
 		return
 	end
 
+	if recoverIfStuck(character, root, humanoid, os.clock()) then
+		return
+	end
+
 	if autoShootIfHolding(character, root) then
 		return
 	end
@@ -735,6 +1155,8 @@ local function step(dt)
 	if not ball then
 		trackedBall = nil
 		holdPos = nil
+		resetAnchor()
+		recReset()
 		return
 	end
 
@@ -749,14 +1171,8 @@ local function step(dt)
 	local rootPos = root.Position
 	local ballDist = (ballPos - rootPos).Magnitude
 
-	if CFG.DEBUG then
-		local hasBallNow = readValue(character, "HasBall") == true
-		if hasBallNow and not lastHasBall then
-			catchCount = catchCount + 1
-			print(string.format("[AutoGK] HasBall=true (lan %d) dist=%.1f speed=%.0f leadExtra=%+.2f",
-				catchCount, ballDist, ballSpeed, leadExtra))
-		end
-		lastHasBall = hasBallNow
+	if CFG.AUTO_TRUST then
+		recResolve(now, curveBuf.epoch, ballPos.X, ballPos.Y, ballPos.Z)
 	end
 
 	-- Thoat som: bong qua xa de chan hoac Dive thi khong tinh gi them (phan lon thoi gian roi vao day)
@@ -767,10 +1183,13 @@ local function step(dt)
 	)
 	if ballDist > reach then
 		holdPos = nil
+		resetAnchor()
 		return
 	end
 	if playerHasBall(character) then
 		holdPos = nil
+		resetAnchor()
+		recReset()
 		return
 	end
 
@@ -782,38 +1201,32 @@ local function step(dt)
 	local speed = isFast and CFG.FAST_SPEED or CFG.SPEED
 	local closeMode = ballDist <= CFG.CLOSE_RANGE
 
-	local groundY, minRootY, maxRootY, ballMinY = computeHeightLimits(character, root, humanoid, rootPos, now)
-	local point, tArrive, dMin = closestApproach(rootPos, ballPos, ballVel, lead, gravityY, ballMinY)
+	local groundY, minRootY, maxRootY, ballMinY, placeMaxY =
+		computeHeightLimits(character, root, humanoid, rootPos, now)
 
-	if CFG.DEBUG then
-		local initKey = tostring(groundY ~= nil) .. tostring(goalTopY)
-		if initKey ~= lastInitKey then
-			lastInitKey = initKey
-			print(string.format(
-				"[AutoGK] init: hitboxSize=%s groundY=%s goalTopY=%s minRootY=%.1f maxRootY=%.1f hip=%s gravity=%.1f",
-				tostring(ball.Size), tostring(groundY), tostring(goalTopY), minRootY, maxRootY,
-				tostring(humanoid and humanoid.HipHeight), workspace.Gravity
-			))
-		end
-		if isFast and ballDist <= CFG.MAX_DISTANCE_FAST and now - lastDebug > 0.15 then
-			lastDebug = now
-			print(string.format(
-				"[AutoGK] speed=%.0f vy=%.0f ballY=%.1f dist=%.1f dMin=%.2f tArr=%.2f ptY=%.1f rootY=%.1f maxY=%.1f goalie=%s pen=%s hold=%s",
-				ballSpeed, ballVel.Y, ballPos.Y, ballDist, dMin, tArrive, point.Y, rootPos.Y, maxRootY,
-				tostring(readValue(character, "Goalie")), tostring(readValue(character, "IsInPenalty")),
-				tostring(holdPos ~= nil)
-			))
-		end
-		if closeMode and ballSpeed > 5 and now - lastCloseDebug > 0.2 then
-			lastCloseDebug = now
-			print(string.format("[AutoGK][gan] speed=%.0f dist=%.1f dMin=%.2f tArr=%.2f leadExtra=%+.2f snap=%s dive=%s",
-				ballSpeed, ballDist, dMin, tArrive, leadExtra, tostring(snapEnabled), tostring(diveEnabled)))
-		end
+	-- [v5] Chon mo hinh quy dao (thang / gia toc / xoay huong) tu cac mau gan day roi nap vao M
+	local fitInfo = loadModel(ballPos, ballVel, gravityY, ballMinY)
+
+	-- [v6] Chup du doan de doi chieu voi vi tri that sau REC_TAU giay (tu hieu chuan CURVE_TRUST)
+	if CFG.AUTO_TRUST and isFast and ballDist <= CFG.MAX_DISTANCE_FAST then
+		recAdd(now, curveBuf.epoch, M, fitInfo.kind, gravityY)
 	end
+
+	-- Neo het han (vd hoi sinh/bi day xa) hoac chua co: lay vi tri hien tai lam neo moi cho lan ruot nay
+	if anchorPos and (rootPos - anchorPos).Magnitude > ANCHOR_RESET_DIST then
+		anchorPos = nil
+	end
+	if not anchorPos then
+		anchorPos = rootPos
+	end
+	local qx, qy, qz, tArrive, dMin =
+		closestApproachM(anchorPos.X, anchorPos.Y, anchorPos.Z, M, lead, CFG.HORIZON, CFG.SAMPLE_STEP)
+	local point = Vector3.new(qx, qy, qz)
 
 	-- Bong bay qua xa ngang -> khong phai moi nguy, khong duoi len troi
 	if CFG.IGNORE_OVER_BAR and point.Y > maxRootY + CFG.OVER_BAR_SLACK then
 		holdPos = nil
+		resetAnchor()
 		return
 	end
 
@@ -831,18 +1244,32 @@ local function step(dt)
 
 		local tHit = nil
 		if movingToward then
-			tHit = timeToEnterRadius(rootPos, ballPos, ballVel, CFG.DIVE_TRIGGER_RADIUS, gravityY)
+			tHit = timeToEnterRadiusM(rootPos.X, rootPos.Y, rootPos.Z, M, CFG.DIVE_TRIGGER_RADIUS,
+				CFG.HORIZON, CFG.SAMPLE_STEP)
 		end
 		local shouldDive = diveEnabled and ballDist > CFG.CLOSE_NO_DIVE_RANGE
 			and tHit ~= nil and tHit <= CFG.DIVE_LEAD_TIME
 		-- chi quay mat + Dive khi het cooldown (tranh ghi CFrame moi frame trong luc cho)
 		if shouldDive and now - lastDiveTime >= CFG.DIVE_COOLDOWN then
-			local flat = Vector3.new(ballPos.X, rootPos.Y, ballPos.Z)
+			-- [v6] Quay mat ve diem chan DU DOAN (bong cong thi huong lao khac vi tri bong hien tai); neu diem do qua gan thi
+			-- dung vi tri bong du doan luc vao ban kinh Dive, cuoi cung moi la vi tri bong hien tai
+			local aimX, aimZ = point.X, point.Z
+			local adx, adz = aimX - rootPos.X, aimZ - rootPos.Z
+			if adx * adx + adz * adz < 1 then
+				local hx, _, hz = modelPoint(M, tHit)
+				aimX, aimZ = hx, hz
+				adx, adz = aimX - rootPos.X, aimZ - rootPos.Z
+			end
+			if adx * adx + adz * adz < 0.25 then
+				aimX, aimZ = ballPos.X, ballPos.Z
+			end
+			local flat = Vector3.new(aimX, rootPos.Y, aimZ)
 			if (flat - rootPos).Magnitude > 0.5 then
 				root.CFrame = CFrame.lookAt(rootPos, flat)
 			end
 			if tryDive() then
 				divePauseUntil = now + CFG.DIVE_PIN_PAUSE
+				noChaseUntil = now + CFG.DIVE_CHASE_PAUSE -- [v4] de Dive lao di, khong bi snap/zero van toc de len
 				holdPos = nil
 			end
 		end
@@ -850,17 +1277,27 @@ local function step(dt)
 
 	-- 2) Chan bong
 	if CFG.CHASE_ONLY_WHEN_GK and not isGoalieContextValid(character) then
+		resetAnchor()
+		return
+	end
+
+	-- [v4] Dang trong cua so sau Dive / sau khi go ket: khong ghi CFrame
+	if now < noChaseUntil then
+		holdPos = nil
+		resetAnchor()
 		return
 	end
 
 	local range = isFast and CFG.MAX_DISTANCE_FAST or CFG.MAX_DISTANCE
 	if ballDist > range then
 		holdPos = nil
+		resetAnchor()
 		return
 	end
 
 	if dMin <= (closeMode and CFG.CLOSE_HIT_RADIUS or CFG.HIT_RADIUS) then
 		pinToHold(root, now)
+		resetAnchor()
 		return
 	end
 	holdPos = nil
@@ -872,7 +1309,7 @@ local function step(dt)
 		offY = CFG.CLOSE_Y_OFFSET
 	end
 	local target = point + Vector3.new(0, offY, 0)
-	target = Vector3.new(target.X, math.clamp(target.Y, minRootY, maxRootY), target.Z)
+	target = Vector3.new(target.X, math.clamp(target.Y, minRootY, placeMaxY), target.Z) -- [v4] placeMaxY thay maxRootY
 	local offset = target - rootPos
 	local dist = offset.Magnitude
 	if dist < CFG.MIN_DISTANCE then
@@ -881,13 +1318,13 @@ local function step(dt)
 
 	local canSnap = snapEnabled and (isFast or closeMode or not CFG.SNAP_ONLY_FAST) and dist <= CFG.SNAP_RANGE
 	if canSnap then
-		root.CFrame = CFrame.new(target) * root.CFrame.Rotation
+		root.CFrame = CFrame.new(target) * uprightRotation(root.CFrame) -- [v4] yaw-only
 		root.AssemblyLinearVelocity = Vector3.zero
 		holdPos = target
 		holdUntil = now + tArrive + CFG.HOLD_PAD
 	elseif dist <= CFG.MAX_DISTANCE then
 		local stepLen = math.min(dist, speed * dt)
-		root.CFrame = root.CFrame + offset.Unit * stepLen
+		root.CFrame = CFrame.new(rootPos + offset.Unit * stepLen) * uprightRotation(root.CFrame) -- [v4] yaw-only
 	end
 end
 
@@ -904,6 +1341,7 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ga
 			holdPos = nil
 			trackedBall = nil
 			lastBallPos = nil
+			resetAnchor()
 		end
 		updateUIState()
 	elseif input.KeyCode == CFG.SNAP_TOGGLE_KEY then
