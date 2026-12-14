@@ -34,7 +34,14 @@ local CFG = {
 	-- Snap (dich chuyen tuc thoi toi diem chan) - de bi server nghi ngo, tat bang nut/phim L
 	SNAP_ENABLED = true,
 	SNAP_ONLY_FAST = true,       -- chi snap khi bong manh; bong cham van di bo
-	SNAP_RANGE = 32,             -- [CHUA HIEU CHUAN] snap toi da bao nhieu studs so voi cho dang dung
+	SNAP_RANGE = 32,             -- [CHUA HIEU CHUAN] snap toi da bao nhieu studs MOI BUOC (frame)
+	CHASE_MAX_DIST = 70,         -- [v8][CHUA HIEU CHUAN] muc tieu xa toi da van duoi (nhay nhieu buoc SNAP_RANGE moi frame). Truoc v8: >SNAP_RANGE = khong lam gi
+	CHASE_MODE = "stick",        -- [v9] "stick" (dung yen khi quy dao da qua root, chi dich ngang khi lech) | "anchor" (cach cu v7/v8)
+	STICK_THREAT_RADIUS = 45,    -- [v9][CHUA HIEU CHUAN] quy dao khong qua gan vi tri luc bong vao tam hon muc nay (studs) = khong phai mui sut, khong duoi
+	STICK_STAY_RADIUS = 1.0,     -- [v9][CHUA HIEU CHUAN] root cach vi tri ly tuong < muc nay = dung yen (khong ghi CFrame)
+	FAST_HYSTERESIS = 0.8,       -- [v8] da la 'bong manh' thi chi bo khi toc do < FAST_BALL_SPEED * he so nay
+	DIVE_RESCUE_DIST = 6,        -- [v8][CHUA HIEU CHUAN] trong luc nghi sau Dive: quy dao lech root > nguong nay (studs) thi dich lai
+	DEBUG = false,               -- [v8] true = print ly do hanh dong (doi tag hoac moi 0.5s)
 
 	-- Du doan quy dao + bu do tre mang
 	HORIZON = 1.2,
@@ -168,6 +175,28 @@ end
 local trackedBall = nil
 local lastBallPos = nil
 local smoothedVel = Vector3.zero
+local fastLatched = false -- [v8]
+
+local function rootOffsetY(pointY, closeMode) -- [v9] offset Y cua root so voi diem tren quy dao (giu nguyen logic cu)
+	if pointY > CFG.HIGH_Y then
+		return CFG.HIGH_ROOT_Y_OFFSET
+	elseif closeMode then
+		return CFG.CLOSE_Y_OFFSET
+	end
+	return CFG.ROOT_Y_OFFSET
+end
+
+local lastDbgTag, lastDbgT = nil, -math.huge
+local function dbg(tag) -- [v8]
+	if not CFG.DEBUG then
+		return
+	end
+	local t = os.clock()
+	if tag ~= lastDbgTag or t - lastDbgT > 0.5 then
+		lastDbgTag, lastDbgT = tag, t
+		print("[AutoGK] " .. tag)
+	end
+end
 
 ------------------------------------------------------------------
 -- TAO GIAO DIEN (UI VUONG NHO BO GOC + VIEN XAM TRANG CHAY)
@@ -1196,6 +1225,8 @@ local function step(dt)
 	updateGoalTop(now)
 
 	local isFast = ballSpeed >= CFG.FAST_BALL_SPEED
+		or (fastLatched and ballSpeed >= CFG.FAST_BALL_SPEED * CFG.FAST_HYSTERESIS) -- [v8]
+	fastLatched = isFast
 	local gravityY = -workspace.Gravity * CFG.GRAVITY_SCALE
 	local lead = computeLeadTime(now)
 	local speed = isFast and CFG.FAST_SPEED or CFG.SPEED
@@ -1225,6 +1256,7 @@ local function step(dt)
 
 	-- Bong bay qua xa ngang -> khong phai moi nguy, khong duoi len troi
 	if CFG.IGNORE_OVER_BAR and point.Y > maxRootY + CFG.OVER_BAR_SLACK then
+		dbg("OVER_BAR")
 		holdPos = nil
 		resetAnchor()
 		return
@@ -1285,30 +1317,69 @@ local function step(dt)
 	if now < noChaseUntil then
 		holdPos = nil
 		resetAnchor()
+		-- [v8] Sau Dive: neu quy dao van di xa root (Dive lech huong / bong cong) thi dich lai, KHONG zero van toc de Dive khong bi huy
+		if snapEnabled and now - lastDiveTime <= CFG.DIVE_CHASE_PAUSE and isFast and ballDist <= CFG.MAX_DISTANCE_FAST then
+			local rx, ry, rz, _, dNow = closestApproachM(rootPos.X, rootPos.Y, rootPos.Z, M, lead, CFG.HORIZON, CFG.SAMPLE_STEP)
+			if dNow > CFG.DIVE_RESCUE_DIST then
+				local rt = Vector3.new(rx, math.clamp(ry + CFG.CLOSE_Y_OFFSET, minRootY, placeMaxY), rz)
+				if (rt - rootPos).Magnitude <= CFG.SNAP_RANGE then
+					dbg("DIVE_RESCUE")
+					root.CFrame = CFrame.new(rt) * uprightRotation(root.CFrame)
+					return
+				end
+			end
+		end
+		dbg("DIVE_PAUSE")
 		return
 	end
 
 	local range = isFast and CFG.MAX_DISTANCE_FAST or CFG.MAX_DISTANCE
 	if ballDist > range then
+		dbg("OUT_OF_RANGE")
 		holdPos = nil
 		resetAnchor()
 		return
 	end
 
-	if dMin <= (closeMode and CFG.CLOSE_HIT_RADIUS or CFG.HIT_RADIUS) then
-		pinToHold(root, now)
-		resetAnchor()
-		return
+	local target
+	if CFG.CHASE_MODE == "stick" then
+		-- [v9] Khong duoi theo bong: chi dam bao duong bay di xuyen qua root
+		local approaching = ballVel:Dot(rootPos - ballPos) > 0
+		if not approaching and not closeMode then
+			dbg("MOVING_AWAY")
+			holdPos = nil
+			resetAnchor()
+			return
+		end
+		if dMin > CFG.STICK_THREAT_RADIUS then
+			dbg("NOT_A_THREAT")
+			holdPos = nil
+			return
+		end
+		-- (a) quy dao (tu t = 0) da qua root + offset chua? Neu roi thi dung yen
+		local hx, hy, hz = closestApproachM(rootPos.X, rootPos.Y, rootPos.Z, M, 0, CFG.HORIZON, CFG.SAMPLE_STEP)
+		local hT = Vector3.new(hx, hy + rootOffsetY(hy, closeMode), hz)
+		hT = Vector3.new(hT.X, math.clamp(hT.Y, minRootY, placeMaxY), hT.Z)
+		if (hT - rootPos).Magnitude <= CFG.STICK_STAY_RADIUS then
+			dbg("STICK_HOLD")
+			holdPos = nil
+			return
+		end
+		-- (b) lech: dich vao diem gan root nhat tren quy dao (t >= lead de khong toi sau bong)
+		local fx, fy, fz = closestApproachM(rootPos.X, rootPos.Y, rootPos.Z, M, lead, CFG.HORIZON, CFG.SAMPLE_STEP)
+		point = Vector3.new(fx, fy, fz)
+		target = point + Vector3.new(0, rootOffsetY(fy, closeMode), 0)
+		holdPos = nil
+	else
+		if dMin <= (closeMode and CFG.CLOSE_HIT_RADIUS or CFG.HIT_RADIUS) then
+			dbg("HOLD")
+			pinToHold(root, now)
+			resetAnchor()
+			return
+		end
+		holdPos = nil
+		target = point + Vector3.new(0, rootOffsetY(point.Y, closeMode), 0)
 	end
-	holdPos = nil
-
-	local offY = CFG.ROOT_Y_OFFSET
-	if point.Y > CFG.HIGH_Y then
-		offY = CFG.HIGH_ROOT_Y_OFFSET
-	elseif closeMode then
-		offY = CFG.CLOSE_Y_OFFSET
-	end
-	local target = point + Vector3.new(0, offY, 0)
 	target = Vector3.new(target.X, math.clamp(target.Y, minRootY, placeMaxY), target.Z) -- [v4] placeMaxY thay maxRootY
 	local offset = target - rootPos
 	local dist = offset.Magnitude
@@ -1316,15 +1387,27 @@ local function step(dt)
 		return
 	end
 
-	local canSnap = snapEnabled and (isFast or closeMode or not CFG.SNAP_ONLY_FAST) and dist <= CFG.SNAP_RANGE
-	if canSnap then
+	local snapMode = snapEnabled and (isFast or closeMode or not CFG.SNAP_ONLY_FAST)
+	if snapMode and dist <= CFG.SNAP_RANGE then
+		dbg("SNAP")
 		root.CFrame = CFrame.new(target) * uprightRotation(root.CFrame) -- [v4] yaw-only
 		root.AssemblyLinearVelocity = Vector3.zero
 		holdPos = target
 		holdUntil = now + tArrive + CFG.HOLD_PAD
+	elseif snapMode and dist <= CFG.CHASE_MAX_DIST then
+		-- [v8] muc tieu xa hon mot buoc snap: nhay SNAP_RANGE studs/frame ve phia muc tieu (truoc day: dung yen, bong lot qua)
+		dbg("HOP")
+		local hop = rootPos + offset.Unit * CFG.SNAP_RANGE
+		hop = Vector3.new(hop.X, math.clamp(hop.Y, minRootY, placeMaxY), hop.Z)
+		root.CFrame = CFrame.new(hop) * uprightRotation(root.CFrame)
+		root.AssemblyLinearVelocity = Vector3.zero
+		holdPos = nil
 	elseif dist <= CFG.MAX_DISTANCE then
+		dbg("WALK")
 		local stepLen = math.min(dist, speed * dt)
 		root.CFrame = CFrame.new(rootPos + offset.Unit * stepLen) * uprightRotation(root.CFrame) -- [v4] yaw-only
+	else
+		dbg("TARGET_TOO_FAR") -- snap tat / khong du dieu kien snap va muc tieu xa hon MAX_DISTANCE
 	end
 end
 
